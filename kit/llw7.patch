@@ -1,0 +1,161 @@
+--- a/ForbiddenItlwm/AirportItlwmV2.cpp
++++ b/ForbiddenItlwm/AirportItlwmV2.cpp
+@@ -311,6 +311,8 @@
+ #include <AWDLManagementFrame.hpp>
+ #include <AWDLLocalSchedule.hpp>
+ #include <AWDLPeerProbe.hpp>
++#include <TRMLLW7.hpp>
++static bool trmLLW7Enabled;
+ #include <AWDLElection.hpp>
+ // ItlIwx.cpp: the election result and clock our frames advertise; false when off.
+ extern bool itlAWDLClockState(ItlAWDL::ElectionAdvert *advert, ItlAWDL::Clock *clock);
+@@ -1475,7 +1477,7 @@
+         const unsigned index = peer.first;
+         auto &frame = parkedFrames[index];
+         const auto result = frame.lowLatency
+-            ? ItlAWDL::buildPlainDataFrameFromEthernet(frame.bytes, frame.length, localFrameAddress,
++            ? ItlAWDL::trmBuildLLW(trmLLW7Enabled, frame.bytes, frame.length, localFrameAddress,
+                                                        transmitSequence, output, available, written)
+             : ItlAWDL::buildDataFrameFromEthernet(frame.bytes, frame.length, localFrameAddress,
+                                                   transmitSequence, output, available, written);
+@@ -1500,7 +1502,7 @@
+     while (transmitQueued) {
+         const auto &frame = transmitFrames[transmitHead];
+         const auto result = frame.lowLatency
+-            ? ItlAWDL::buildPlainDataFrameFromEthernet(frame.bytes, frame.length, localFrameAddress,
++            ? ItlAWDL::trmBuildLLW(trmLLW7Enabled, frame.bytes, frame.length, localFrameAddress,
+                                                        transmitSequence, output, available, written)
+             : ItlAWDL::buildDataFrameFromEthernet(frame.bytes, frame.length, localFrameAddress,
+                                                   transmitSequence, output, available, written);
+@@ -1512,7 +1514,8 @@
+         // A peer held by the pass list (another channel) waits with every size: it isn't there to hear any. Group
+         // frames wait under their group address while the list is active, as the peers on the home channel would
+         // miss them; they're only ever parked then, so without a list they go as before.
+-        const bool dataFrame = result == ItlAWDL::BuildResult::Ready && output[0] == 0x08;
++        const bool dataFrame = result == ItlAWDL::BuildResult::Ready &&
++            (output[0] == 0x08 || (trmLLW7Enabled && frame.lowLatency && output[0] == 0x88));
+         const bool unicastData = dataFrame && !(output[4] & 1);
+         const bool held = (unicastData && holdPayloadFor && (holdEverySize || *written >= 1200) &&
+                            ItlAWDL::sameAddress(output + 4, holdPayloadFor)) ||
+@@ -1591,7 +1594,7 @@
+         return false;
+     size_t length = 0;
+     const auto result = frame.lowLatency
+-        ? ItlAWDL::buildPlainDataFrameFromEthernet(frame.bytes, frame.length, localFrameAddress,
++        ? ItlAWDL::trmBuildLLW(trmLLW7Enabled, frame.bytes, frame.length, localFrameAddress,
+                                                    transmitSequence, output, available, &length)
+         : ItlAWDL::buildDataFrameFromEthernet(frame.bytes, frame.length, localFrameAddress,
+                                               transmitSequence, output, available, &length);
+@@ -3490,6 +3493,11 @@
+     // AirDrop only starts on a macOS build whose Wi-Fi stack was verified (AWDLBuildGuard.cpp).
+     awdlInterfaceTest = itlAWDLBuildAllowed() && itlAWDLFlag("-itlawdliface");
+     setProperty("ItlwmAWDLBuildCheck", itlAWDLBuildStatus());
++#if defined(ITL_AWDL_NATIVE)
++    int trmArg = 0;
++    trmLLW7Enabled = awdlInterfaceTest && PE_parse_boot_argn("-trmllw7", &trmArg, sizeof(trmArg));
++    setProperty("TRMLLW7Enabled", trmLLW7Enabled);
++#endif
+     // From 0.7.0-alpha.2: whether the tested set is on without its flags (check_compat.sh reads this).
+     setProperty("ItlwmAWDLDefaults", itlAWDLDefaults() ? "on: the tested set needs no Wi-Fi flags" :
+                 "off (-itlawdlnodefaults): only the flags that are set count");
+--- a/itlwm/hal_iwx/ItlIwx.cpp
++++ b/itlwm/hal_iwx/ItlIwx.cpp
+@@ -122,6 +122,7 @@
+ #include <AWDLProbePolicy.hpp>
+ #include <AWDLObservation.hpp>
+ #include <AWDLPeerProbe.hpp>
++#include <TRMLLW7.hpp>
+ #include <AWDLPeerSchedule.hpp>
+ #include <AWDLSessionFollow.hpp>
+ #include <AWDLElection.hpp>
+@@ -7545,6 +7546,11 @@
+ static bool awdlCoexScheduleCalibrated;
+ // Per ring slot: 1 for a group data frame, 2 for unicast, so completions say whether the peer acknowledged us.
+ static uint8_t awdlCoexSlotKind[IWX_MIN_256_BA_QUEUE_SIZE_GEN3];
++static bool trmSlot7[nitems(awdlCoexSlotKind)];
++static uint32_t trm7Accepted, trm7Rejected, trm7OK, trm7Failed, trm7Unknown;
++static inline bool trmLLW7Packet(mbuf_t m) {
++    return m && !mbuf_next(m) && ItlAWDL::trmIsLLW7(static_cast<const uint8_t *>(mbuf_data(m)), mbuf_len(m));
++}
+ static uint32_t awdlCoexSlotBaPeerEpoch[nitems(awdlCoexSlotKind)];
+ static uint8_t awdlCoexSlotToken[nitems(awdlCoexSlotKind)]; // Dialog token (ADDBA) or TID (DELBA) per slot.
+ static uint8_t awdlCoexSlotPeer[nitems(awdlCoexSlotKind)];  // Which peer slot a management frame is for.
+@@ -8317,6 +8323,13 @@
+                 root->setProperty("ITLAWDLCoexMacMaskSeen", masks);
+                 masks->release();
+             }
++            if (trm7Accepted || trm7Rejected) {
++                root->setProperty("TRMLLW7Accepted", trm7Accepted, 32);
++                root->setProperty("TRMLLW7Rejected", trm7Rejected, 32);
++                root->setProperty("TRMLLW7OK", trm7OK, 32);
++                root->setProperty("TRMLLW7Failed", trm7Failed, 32);
++                root->setProperty("TRMLLW7Unknown", trm7Unknown, 32);
++            }
+             root->setProperty("ITLAWDLCoexDataTx", awdlCoexDataTx, 32);
+             root->setProperty("ITLAWDLCoexDataTxErrors", awdlCoexDataTxErrors, 32);
+             root->setProperty("ITLAWDLCoexDataOK", awdlCoexDataOK, 32);
+@@ -10403,7 +10416,9 @@
+         auto *node = ieee80211_ref_node(ic->ic_bss);
+         awdlCoexSending = true;
+         awdlCoexSendingData = true;
+-        const int err = iwx_tx(sc, next, node, EDCA_AC_BE, awdlCoexQueue);
++        const bool trm7 = trmLLW7Packet(next);
++        const int err = iwx_tx(sc, next, node, trm7 ? EDCA_AC_VO : EDCA_AC_BE, awdlCoexQueue);
++        if (trm7) ++(err ? trm7Rejected : trm7Accepted);
+         awdlCoexSendingData = false;
+         awdlCoexSending = false;
+         if (err) {
+@@ -11480,7 +11495,9 @@
+     auto *node = ieee80211_ref_node(ic->ic_bss);
+     awdlCoexSending = true;
+     awdlCoexSendingData = true;
+-    const int err = iwx_tx(sc, next, node, EDCA_AC_BE, awdlCoexQueue);
++    const bool trm7 = trmLLW7Packet(next);
++    const int err = iwx_tx(sc, next, node, trm7 ? EDCA_AC_VO : EDCA_AC_BE, awdlCoexQueue);
++    if (trm7) ++(err ? trm7Rejected : trm7Accepted);
+     awdlCoexSendingData = false;
+     awdlCoexSending = false;
+     if (err) {
+@@ -11520,6 +11537,13 @@
+                 if (!p.txBulk.bulk && awdlPeerGateClosed(p, awdlUptimeUS()))
+                     break;   // a short exchange waits for the peer's window, as slot 0's does
+                 m = awdlPeerHold[i].front();
++                if (trmLLW7Packet(m)) {
++                    if (sc->txq[awdlCoexQueue].queued >= 64) return;
++                    (void)awdlPeerHold[i].pop(m);
++                    --budget;
++                    if (awdlCoexPeerSendSingle(sc, m)) ++awdlPeerTxSingles;
++                    continue;
++                }
+                 if (awdlCoexPeerSendAgg(sc, p, m)) {   // sent, and the original freed
+                     (void)awdlPeerHold[i].pop(m);
+                     --budget;
+@@ -14438,6 +14462,11 @@
+                     continue;
+                 const uint8_t kind = awdlCoexSlotKind[slot];
+                 awdlCoexSlotKind[slot] = 0;
++                if (kind == 2 && trmSlot7[slot]) {
++                    if (!own) ++trm7Unknown;
++                    else ++(ok ? trm7OK : trm7Failed);
++                }
++                trmSlot7[slot] = false;
+                 ItlAWDL::PeerSlot &awdlPeer = awdlPeers[awdlCoexSlotPeer[slot] < ItlAWDL::kMaxPeerSlots ?
+                                                         awdlCoexSlotPeer[slot] : 0];
+                 const bool sameEpoch = awdlPeer.added && awdlCoexSlotBaPeerEpoch[slot] == awdlPeer.epoch;
+@@ -16191,6 +16220,8 @@
+         tx_gen2->rate_n_flags = htole32(rate_n_flags);
+     }
+     
++    const bool trmSingle7 = monitorQueue >= 0 && monitorQueue == awdlCoexQueue &&
++        awdlCoexSendingData && !awdlCoexSendingMgmt && trmLLW7Packet(m);
+     /* Trim 802.11 header. */
+     mbuf_adj(m, hdrlen);
+     
+@@ -16205,6 +16236,7 @@
+     data->in = in;
+     data->type = type;
+     if (monitorQueue >= 0 && monitorQueue == awdlCoexQueue && idx >= 0 && idx < int(nitems(awdlCoexSlotKind))) {
++        trmSlot7[idx] = trmSingle7;
+         awdlCoexSlotKind[idx] = awdlCoexSendingMgmt ? awdlCoexSendingMgmt :
+             awdlCoexSendingData ? (IEEE80211_IS_MULTICAST(wh->i_addr1) ? 1 : 2) : 0;
+         awdlCoexSlotPeer[idx] = awdlCoexSendingPeer < ItlAWDL::kMaxPeerSlots ? awdlCoexSendingPeer : 0;

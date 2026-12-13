@@ -1,0 +1,60 @@
+--- a/tests/awdl_tx_park.py
++++ b/tests/awdl_tx_park.py
+@@ -8,6 +8,9 @@
+ program = r'''
+ #include <AWDLDataFrame.hpp>
+ #include <AWDLPeerProbe.hpp>
++#include <TRMLLW7.hpp>
++// Stand-in for the value normally read during controller startup.
++static bool trmLLW7Enabled = false;
+ #include <AWDLObservation.hpp>
+ #include <AWDLTxPass.hpp>
+ #include <cassert>
+@@ -67,6 +70,47 @@
+     return -2;
+ }
+ int main() {
++    for (unsigned mode=0;mode<2;++mode) {
++        trmLLW7Enabled = mode!=0;
++        {
++            ItlAWDLInterface t;
++            t.push(P, 41, 1300);
++            t.transmitFrames[0].lowLatency=1;
++            t.push(Q, 42, 100);
++            t.push(P, 43, 100);
++            t.transmitFrames[2].lowLatency=1;
++            unsigned seq;
++            assert(pop(t,P,false,&seq)==42 && out[0]==0x08 && seq==0);
++            assert(pop(t,P)==-1 && t.parkedQueued==2);
++            assert(pop(t,nullptr,false,&seq)==41 && seq==1);
++            assert(out[0]==(mode ? 0x88 : 0x08));
++            assert(ItlAWDL::trmIsLLW7(out,1300+40+(mode ? 34 : 32))==bool(mode));
++            assert(pop(t,nullptr,false,&seq)==43 && seq==2);
++            assert(out[0]==(mode ? 0x88 : 0x08));
++            assert(pop(t,nullptr)==-1 && !t.transmitDropped);
++        }
++        {
++            ItlAWDLInterface t;
++            t.push(P,44,100);
++            t.transmitFrames[0].lowLatency=1;
++            size_t w=0;
++            const bool taken=t.popTransmitFor(out,sizeof(out),&w,P,sizeof(out));
++            assert(taken==!mode);
++            if(mode) {
++                assert(t.transmitQueued==1 && t.transmitSequence==0);
++                assert(pop(t,nullptr)==44 && out[0]==0x88 && out[24]==7 && !out[25]);
++            } else assert(out[0]==0x08 && w==172);
++            assert(!t.transmitQueued && t.transmitSequence==1);
++        }
++        {
++            ItlAWDLInterface t;
++            t.push(G,45,100);
++            t.transmitFrames[0].lowLatency=1;
++            assert(pop(t,nullptr)==45 && out[0]==0x08);
++        }
++    }
++    trmLLW7Enabled=false;
++    puts("R28A-FIX1 LLW TX park, sequence, A-MSDU and multicast OFF/ON: passed");
+     {   // No hold: the FIFO as it was.
+         ItlAWDLInterface t;
+         t.push(P, 1, 1300); t.push(Q, 2, 100); t.push(G, 3, 100);

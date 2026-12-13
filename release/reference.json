@@ -1,0 +1,13 @@
+{
+  "patch": "6ebb0132d1a2d3c1eea9a72d2b1773834f79a10a322a840fba6617c89c3bd3b2",
+  "header": "72e5327c2db12ab17ebf0b685aba3b4d66ee656d81f6e2abf19ac15aad1530f3",
+  "stage": "R28A_FIX1",
+  "sdk": "3f750085caa17ec3a7880f11c11bf4f48cd6a164",
+  "bundle_id": "com.retropineaple.ForbiddenItlwm",
+  "commit": "a958c9c77cba34aaf11767e932339cdf1c849277",
+  "tree": "f265a25ff4d842c21d29e46ccb901f263f5828b8",
+  "uuid": "CA666439-9807-358F-87A2-B8BAD112C5BA",
+  "sha256": "627510aab76ce641d9358c53048be8dc30488ccfbec6075108c3f66b45834b48",
+  "plist_sha256": "d77cd3f485bc233cb83d2653aa79a58f41a5228f8b4e0549e64adb2a1f8448d8",
+  "compiled_changes": []
+}
